@@ -10,7 +10,6 @@ import {
   Minimize,
   Pause,
   Play,
-  Settings2,
   SkipForward,
   Tv,
   Volume1,
@@ -146,12 +145,8 @@ export function YouTubePlayer({
   const captionsRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [quality, setQuality] = useState<string | null>(null);
-  /**
-   * Embeds can't set quality from code, but YouTube remembers a quality picked in its
-   * own settings menu (per browser, for every later video). This mode briefly brings
-   * YouTube's controls back so the viewer can pick one, then hides them again.
-   */
-  const [ytMenu, setYtMenu] = useState(false);
+  /** The player's layout box, scaled down to fit (see the ResizeObserver below). */
+  const scaleRef = useRef<HTMLDivElement>(null);
   const [scrub, setScrub] = useState<number | null>(null);
   // This component only mounts after joining (client-side), so reading storage here is safe.
   const [volume, setVolume] = useState(() => {
@@ -206,7 +201,7 @@ export function YouTubePlayer({
         height: "100%",
         playerVars: {
           cc_load_policy: 0,
-          controls: ytMenu ? 1 : 0,
+          controls: 0,
           disablekb: 1,
           fs: 0,
           iv_load_policy: 3,
@@ -262,7 +257,33 @@ export function YouTubePlayer({
       playerRef.current = null;
       if (mount) mount.innerHTML = "";
     };
-  }, [ytMenu]);
+  }, []);
+
+  /**
+   * YouTube picks the stream quality partly from how big the player is laid out, and
+   * embeds can't ask for a quality any other way. So lay the player out at least at
+   * 1080p size (720p on phones, bigger in a large full screen) and scale it down to
+   * fit: YouTube then streams that quality whenever the viewer's connection allows.
+   */
+  useLayoutEffect(() => {
+    const box = containerRef.current;
+    const inner = scaleRef.current;
+    if (!box || !inner) return;
+    const fit = () => {
+      const w = box.clientWidth;
+      if (!w) return;
+      // Phones get a 720p-size layout so mobile data isn't spent on 1080p.
+      const base = w < 640 ? 1280 : 1920;
+      const layoutW = Math.max(base, Math.round(w * (window.devicePixelRatio || 1)));
+      inner.style.width = `${layoutW}px`;
+      inner.style.height = `${Math.round((layoutW * 9) / 16)}px`;
+      inner.style.transform = `scale(${w / layoutW})`;
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, []);
 
   /** Bring the local player in line with the room state. */
   const reconcile = useCallback(() => {
@@ -438,7 +459,7 @@ export function YouTubePlayer({
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.target !== e.currentTarget || ytMenu) return;
+    if (e.target !== e.currentTarget) return;
     const k = e.key.toLowerCase();
     if (k === " " || k === "k") {
       e.preventDefault();
@@ -475,7 +496,9 @@ export function YouTubePlayer({
         !showControls && "cursor-none",
       )}
     >
-      <div ref={mountRef} className="absolute inset-0 [&_iframe]:size-full" />
+      <div ref={scaleRef} className="absolute top-0 left-0 origin-top-left">
+        <div ref={mountRef} className="size-full [&_iframe]:size-full" />
+      </div>
 
       {/*
         YouTube draws its own panels ("More videos", share, watch later, logo) when a
@@ -484,26 +507,12 @@ export function YouTubePlayer({
       */}
       {playback.video &&
         !error &&
-        !ytMenu &&
         ((!playback.playing && (ytState === PS.PAUSED || ytState === PS.CUED)) || ytState === PS.ENDED) && (
         <div className="animate-in fade-in-0 pointer-events-none absolute inset-0 bg-black/45 backdrop-blur-2xl duration-300" aria-hidden />
       )}
 
       {/* Click shield: keeps clicks out of the iframe so every action goes through room sync. */}
-      {!ytMenu && <div className="absolute inset-0" onClick={togglePlay} onDoubleClick={toggleFullscreen} aria-hidden />}
-
-      {ytMenu && (
-        <div className="glass-dark animate-in fade-in-0 slide-in-from-top-2 absolute top-3 right-3 left-3 z-30 flex items-center gap-3 rounded-2xl py-2 pr-2 pl-4 text-white shadow-xl duration-300 sm:left-auto sm:max-w-md">
-          <Settings2 className="size-4 shrink-0 text-white/70" />
-          <p className="min-w-0 flex-1 text-[13px] leading-snug text-white/85">
-            Tap the <span className="font-semibold text-white">gear</span> in YouTube&apos;s controls, then{" "}
-            <span className="font-semibold text-white">Quality</span>. Your pick sticks for every video.
-          </p>
-          <Button size="sm" className="shrink-0 bg-white text-black hover:bg-white/90" onClick={() => setYtMenu(false)}>
-            Done
-          </Button>
-        </div>
-      )}
+      <div className="absolute inset-0" onClick={togglePlay} onDoubleClick={toggleFullscreen} aria-hidden />
 
       {!playback.video && (
         <div className="absolute inset-0 grid place-items-center bg-[radial-gradient(ellipse_at_top,#2c2c2e,#000_70%)] p-6 text-center">
@@ -553,7 +562,7 @@ export function YouTubePlayer({
         </button>
       )}
 
-      {playback.video && !ytMenu && (
+      {playback.video && (
         <>
           {/* Center transport, Apple TV style */}
           <div
@@ -662,30 +671,22 @@ export function YouTubePlayer({
                 </span>
               )}
               <div className="ml-auto flex items-center">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      onClick={() => setYtMenu(true)}
-                      aria-label={quality ? `Playing in ${quality}. Change quality` : "Change quality"}
-                      className={cn(glassBtn, "h-8 rounded-full px-1.5")}
-                    >
-                      {quality ? (
-                        <span
-                          className={cn(
-                            "inline-flex h-5 items-center rounded-[5px] px-1.5 text-[11px] leading-none font-semibold tabular-nums tracking-wide",
-                            isHd(quality) ? "bg-white text-black" : "bg-white/20 text-white",
-                          )}
-                        >
-                          {quality}
-                        </span>
-                      ) : (
-                        <Settings2 className="size-[18px]" />
-                      )}
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>Change quality</TooltipContent>
-                </Tooltip>
+                {quality && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span
+                        aria-label={`Playing in ${quality}`}
+                        className={cn(
+                          "mr-1.5 inline-flex h-5 cursor-default items-center rounded-[5px] px-1.5 text-[11px] leading-none font-semibold tabular-nums tracking-wide",
+                          isHd(quality) ? "bg-white text-black" : "bg-white/20 text-white",
+                        )}
+                      >
+                        {quality}
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>Plays in HD whenever your connection allows</TooltipContent>
+                  </Tooltip>
+                )}
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
